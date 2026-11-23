@@ -1,0 +1,97 @@
+{
+  "profiles": [
+    {
+      "id": "demo-3f",
+      "name": "Indução trifásica",
+      "manufacturer": "Laboratório",
+      "line": "Gaiola de esquilo",
+      "demonstration": true,
+      "kind": 0,
+      "auxiliary": 0,
+      "poles": 4,
+      "frequencyHz": 60,
+      "ratedRpm": 1740,
+      "kw": 2.2,
+      "cv": 2.99,
+      "volts": [
+        220,
+        380
+      ],
+      "amps": [
+        8.2,
+        4.75
+      ],
+      "powerFactor": 0.83,
+      "efficiency": 85,
+      "serviceFactor": 1,
+      "insulation": "F",
+      "radiusM": 0.13,
+      "bodyLengthM": 0.33,
+      "auxiliaryRatio": 0,
+      "auxiliaryLagDeg": 0
+    },
+    {
+      "id": "demo-1f",
+      "name": "Indução monofásica",
+      "manufacturer": "Laboratório",
+      "line": "Gaiola de esquilo",
+      "demonstration": true,
+      "kind": 1,
+      "auxiliary": 2,
+      "poles": 4,
+      "frequencyHz": 60,
+      "ratedRpm": 1725,
+      "kw": 0.75,
+      "cv": 1.02,
+      "volts": [
+        127,
+        220
+      ],
+      "amps": [
+        9.2,
+        5.3
+      ],
+      "powerFactor": 0.75,
+      "efficiency": 76,
+      "serviceFactor": 1,
+      "insulation": "B",
+      "radiusM": 0.105,
+      "bodyLengthM": 0.25,
+      "auxiliaryRatio": 0.7,
+      "auxiliaryLagDeg": 80
+    },
+    {
+      "id": "w22-132ml",
+      "name": "W22 Premium 11 kW",
+      "manufacturer": "WEG",
+      "line": "W22 Premium",
+      "source": "https://static.weg.net/medias/downloadcenter/ha6/h39/WEG-WMO-safe-area-50033244-manual-pt-en-es.pdf",
+      "demonstration": false,
+      "kind": 0,
+      "auxiliary": 0,
+      "poles": 4,
+      "frequencyHz": 60,
+      "ratedRpm": 1760,
+      "kw": 11,
+      "cv": 15,
+      "volts": [
+        220,
+        380
+      ],
+      "amps": [
+        37.6,
+        21.8
+      ],
+      "powerFactor": 0.83,
+      "efficiency": 92.4,
+      "serviceFactor": 1.25,
+      "insulation": "F",
+      "frame": "132M/L",
+      "radiusM": 0.15,
+      "bodyLengthM": 0.4,
+      "auxiliaryRatio": 0,
+      "auxiliaryLagDeg": 0,
+      "protection": "55"
+    }
+  ]
+}

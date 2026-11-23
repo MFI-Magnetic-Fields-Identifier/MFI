@@ -1,0 +1,12 @@
+{
+  "name": "WegMotor.Runtime",
+  "rootNamespace": "WegMotor",
+  "references": [
+    "WegMotor.Domain",
+    "Unity.InputSystem",
+    "Unity.XR.CoreUtils",
+    "Unity.XR.Management",
+    "Unity.XR.ARFoundation",
+    "Unity.XR.ARSubsystems"
+  ]
+}
