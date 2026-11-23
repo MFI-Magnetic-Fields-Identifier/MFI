@@ -1,0 +1,5 @@
+{
+  "name": "WegMotor.PlayMode",
+  "references": ["WegMotor.Domain", "WegMotor.Runtime", "Unity.XR.ARFoundation", "Unity.XR.ARSubsystems", "Unity.XR.Simulation"],
+  "optionalUnityReferences": ["TestAssemblies"]
+}
