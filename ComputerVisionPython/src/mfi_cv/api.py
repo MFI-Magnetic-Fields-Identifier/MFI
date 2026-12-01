@@ -72,6 +72,12 @@ def _classifier(request: Request) -> MotorClassifier:
     return classifier
 
 
+def _bundled_checkpoint() -> Path | None:
+    """Retorna o checkpoint experimental incluído no repositório, se existir."""
+    checkpoint = Path(__file__).resolve().parents[2] / "models" / "web-motor-types-v1" / "best.pt"
+    return checkpoint if checkpoint.is_file() else None
+
+
 async def _read_upload(request: Request, file: BytesIO) -> None:
     content_length = request.headers.get("content-length")
     if content_length is not None:
@@ -117,7 +123,7 @@ def create_app(*, checkpoint: Path | None = None, database: Engine | None = None
         application.state.engine = engine
         application.state.classifier = None
         try:
-            configured = checkpoint or getenv("MFI_CHECKPOINT")
+            configured = checkpoint or getenv("MFI_CHECKPOINT") or _bundled_checkpoint()
             if configured:
                 try:
                     application.state.classifier = MotorClassifier(configured)
