@@ -74,7 +74,7 @@ def _classifier(request: Request) -> MotorClassifier:
 
 def _bundled_checkpoint() -> Path | None:
     """Retorna o checkpoint experimental incluído no repositório, se existir."""
-    checkpoint = Path(__file__).resolve().parents[2] / "models" / "web-motor-types-v1" / "best.pt"
+    checkpoint = Path(__file__).resolve().parents[2] / "models" / "web-motor-types-v2" / "best.pt"
     return checkpoint if checkpoint.is_file() else None
 
 

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import torch
 import torchvision
 from torch import Tensor, nn
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision.models import MobileNet_V3_Small_Weights
 
 from .classifier_dataset import make_demo_dataset, read_dataset
@@ -76,6 +76,7 @@ def _epoch(
 def train(
     root: Path, output: Path, *, epochs: int, batch_size: int, size: int,
     seed: int, requested_device: str, demo: bool = False, augment: bool = False,
+    balance_classes: bool = False,
 ) -> None:
     if min(epochs, batch_size, size) < 1 or not 0 <= seed < 2**63:
         raise ValueError("Use épocas, lote e tamanho positivos e seed entre 0 e 2**63 - 1.")
@@ -90,9 +91,22 @@ def train(
     dataset = read_dataset(root.resolve())
     labels, samples = dataset.labels, dataset.samples
     torch.manual_seed(seed)
+    train_samples = samples["train"]
+    train_sampler = None
+    if balance_classes:
+        class_counts = torch.bincount(
+            torch.tensor([label for _, label in train_samples]), minlength=len(labels)
+        ).float()
+        sample_weights = torch.tensor(
+            [1.0 / class_counts[label].item() for _, label in train_samples], dtype=torch.double
+        )
+        train_sampler = WeightedRandomSampler(
+            sample_weights, num_samples=len(train_samples), replacement=True,
+            generator=torch.Generator().manual_seed(seed),
+        )
     train_loader = DataLoader(
-        TrainingPhotos(samples["train"], size, augmentation_rng=Random(seed) if augment else None),
-        batch_size=batch_size, shuffle=True,
+        TrainingPhotos(train_samples, size, augmentation_rng=Random(seed) if augment else None),
+        batch_size=batch_size, shuffle=train_sampler is None, sampler=train_sampler,
         generator=torch.Generator().manual_seed(seed),
     )
     val_loader = DataLoader(TrainingPhotos(samples["val"], size), batch_size=batch_size)
@@ -107,6 +121,7 @@ def train(
         "demo": demo, "architecture": ARCHITECTURE, "initial_weights": WEIGHTS.name,
         "epochs": epochs, "batch_size": batch_size, "learning_rate": learning_rate,
         "seed": seed, "device": str(device), "cuda_available": has_cuda, "class_ids": labels,
+        "class_balancing": "weighted_random_sampler" if balance_classes else "disabled",
         "torch_version": str(torch.__version__), "torchvision_version": str(torchvision.__version__),
         "manifest_sha256": dataset.manifest_sha256,
         "image_counts": {key: len(value) for key, value in samples.items()},
@@ -156,10 +171,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--augment", action="store_true", help="Aplica variações apenas no treino.")
+    parser.add_argument("--balance-classes", action="store_true", help="Amostra as classes de treino com pesos inversos à frequência.")
     args = parser.parse_args()
     options = dict(
         epochs=args.epochs, batch_size=args.batch_size, size=args.size, seed=args.seed,
         requested_device=args.device, demo=args.demo, augment=args.augment,
+        balance_classes=args.balance_classes,
     )
     try:
         if args.demo:
