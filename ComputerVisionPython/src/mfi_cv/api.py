@@ -73,9 +73,10 @@ def _classifier(request: Request) -> MotorClassifier:
 
 
 def _bundled_checkpoint() -> Path | None:
-    """Retorna o checkpoint experimental incluído no repositório, se existir."""
-    checkpoint = Path(__file__).resolve().parents[2] / "models" / "web-motor-types-v2" / "best.pt"
-    return checkpoint if checkpoint.is_file() else None
+    """Retorna o checkpoint do repositório ou do diretório de execução."""
+    relative_path = Path("models") / "web-motor-types-v2" / "best.pt"
+    candidates = (Path.cwd() / relative_path, Path(__file__).resolve().parents[2] / relative_path)
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
 async def _read_upload(request: Request, file: BytesIO) -> None:
