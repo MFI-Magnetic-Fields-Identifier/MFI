@@ -70,7 +70,9 @@ def test_serves_catalog_inference_and_openapi(api_checkpoint: Path, database: En
         ) as client:
             health = await client.get("/health")
             assert health.status_code == 200
-            assert health.json() == {"status": "ok", "classifier_ready": True, "catalog_ready": True}
+            assert health.json()["status"] == "ok"
+            assert health.json()["classifier_ready"] is True
+            assert health.json()["catalog_ready"] is True
             assert (await client.get("/models")).json() == {"model_ids": ["demo/a", "demo-b"], "demo": True}
             motor = await client.get("/motors/demo%2Fa")
             assert motor.status_code == 200
@@ -89,7 +91,7 @@ def test_serves_catalog_inference_and_openapi(api_checkpoint: Path, database: En
 
             schema = (await client.get("/openapi.json")).json()
             assert set(schema["paths"]) == {
-                "/health", "/models", "/predict", "/motors", "/motors/{motor_id}",
+                "/health", "/models", "/predict", "/motors", "/motors/{motor_id}", "/identify",
             }
             catalog_schema = schema["paths"]["/motors"]["get"]["responses"]["200"]["content"]
             assert catalog_schema["application/json"]["schema"]["type"] == "array"
@@ -148,9 +150,9 @@ def test_reports_unavailable_dependencies(tmp_path: Path, database: Engine) -> N
         ) as client:
             health = await client.get("/health")
             assert health.status_code == 503
-            assert health.json() == {
-                "status": "unavailable", "classifier_ready": False, "catalog_ready": True,
-            }
+            assert health.json()["status"] == "unavailable"
+            assert health.json()["classifier_ready"] is False
+            assert health.json()["catalog_ready"] is True
             assert (await client.get("/models")).status_code == 503
             assert (await client.post("/predict")).status_code == 503
             assert (await client.get("/motors/demo%2Fa")).status_code == 200
@@ -169,6 +171,9 @@ def test_reports_unavailable_dependencies(tmp_path: Path, database: Engine) -> N
 
 def test_lists_catalog_with_no_checkpoint(database: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MFI_CHECKPOINT", raising=False)
+    monkeypatch.delenv("MFI_PRESENCE_CHECKPOINT", raising=False)
+    monkeypatch.setattr(api, "_bundled_checkpoint", lambda: None)
+    monkeypatch.setattr(api, "_bundled_presence_checkpoint", lambda: None)
     with database.begin() as connection:
         MotorRepository(connection).add_model(MotorModel(
             "demo-0", "Outro fabricante fictício", "Linha fictícia", "Outro modelo fictício",
@@ -203,6 +208,9 @@ def test_lists_catalog_with_no_checkpoint(database: Engine, monkeypatch: pytest.
 
 def test_lists_empty_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MFI_CHECKPOINT", raising=False)
+    monkeypatch.delenv("MFI_PRESENCE_CHECKPOINT", raising=False)
+    monkeypatch.setattr(api, "_bundled_checkpoint", lambda: None)
+    monkeypatch.setattr(api, "_bundled_presence_checkpoint", lambda: None)
     database = create_database_engine(f"sqlite:///{(tmp_path / 'empty-catalog.sqlite3').as_posix()}")
     metadata.create_all(database)
     app = api.create_app(database=database)

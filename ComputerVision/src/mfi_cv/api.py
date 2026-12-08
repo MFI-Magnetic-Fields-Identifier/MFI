@@ -16,9 +16,12 @@ from starlette.requests import ClientDisconnect
 
 from .data.database import create_database_engine
 from .data.motor_classifier import ModelUnavailableError, MotorClassifier, Prediction, PredictionStatus
+from .data.object_detector import MotorObjectDetector, ObjectDetectorUnavailableError
 from .data.photo_files import PhotoSizeError, open_photo
+from .data.presence_classifier import MotorPresenceClassifier, PresenceClassifierUnavailableError
 from .data.repository import MotorRepository
 from .data.schema import motor_models
+from .pipeline_api import router as pipeline_router
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
@@ -29,6 +32,8 @@ logger = getLogger(__name__)
 class HealthResponse(BaseModel):
     status: Literal["ok", "unavailable"]
     classifier_ready: bool
+    presence_classifier_ready: bool
+    detector_ready: bool
     catalog_ready: bool
 
 
@@ -79,6 +84,13 @@ def _bundled_checkpoint() -> Path | None:
     return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
+def _bundled_presence_checkpoint() -> Path | None:
+    """Retorna o checkpoint do classificador de presença."""
+    relative_path = Path("models") / "motor-presence-v1" / "best.pt"
+    candidates = (Path.cwd() / relative_path, Path(__file__).resolve().parents[2] / relative_path)
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
 async def _read_upload(request: Request, file: BytesIO) -> None:
     content_length = request.headers.get("content-length")
     if content_length is not None:
@@ -123,6 +135,8 @@ def create_app(*, checkpoint: Path | None = None, database: Engine | None = None
         engine = database if database is not None else create_database_engine()
         application.state.engine = engine
         application.state.classifier = None
+        application.state.presence_classifier = None
+        application.state.detector = None
         try:
             configured = checkpoint or getenv("MFI_CHECKPOINT") or _bundled_checkpoint()
             if configured:
@@ -130,16 +144,34 @@ def create_app(*, checkpoint: Path | None = None, database: Engine | None = None
                     application.state.classifier = MotorClassifier(configured)
                 except ModelUnavailableError as error:
                     logger.warning("%s", error)
+
+            # Classificador de presença — carregado automaticamente se disponível.
+            presence_path = getenv("MFI_PRESENCE_CHECKPOINT") or _bundled_presence_checkpoint()
+            if presence_path:
+                try:
+                    application.state.presence_classifier = MotorPresenceClassifier(presence_path)
+                except PresenceClassifierUnavailableError as error:
+                    logger.warning("Classificador de presença indisponível: %s", error)
+
+            # Detector YOLO-World — opcional; a API funciona sem ele.
+            try:
+                application.state.detector = MotorObjectDetector()
+            except ObjectDetectorUnavailableError as error:
+                logger.info("Detector YOLO-World indisponível (ultralytics não instalado): %s", error)
+
             yield
         finally:
             if database is None:
                 engine.dispose()
 
     application = FastAPI(title="MFI — API de inferência", version="0.1.0", lifespan=lifespan)
+    application.include_router(pipeline_router)
 
     @application.get("/health", responses={503: {"model": HealthResponse}})
     def health(response: Response) -> HealthResponse:
         classifier_ready = application.state.classifier is not None
+        presence_classifier_ready = application.state.presence_classifier is not None
+        detector_ready = application.state.detector is not None
         try:
             with application.state.engine.connect() as connection:
                 connection.execute(select(motor_models.c.model_id).limit(1))
@@ -151,7 +183,10 @@ def create_app(*, checkpoint: Path | None = None, database: Engine | None = None
             response.status_code = 503
         return HealthResponse(
             status="ok" if ready else "unavailable",
-            classifier_ready=classifier_ready, catalog_ready=catalog_ready,
+            classifier_ready=classifier_ready,
+            presence_classifier_ready=presence_classifier_ready,
+            detector_ready=detector_ready,
+            catalog_ready=catalog_ready,
         )
 
     @application.get("/models", responses={503: {"model": ErrorResponse}})

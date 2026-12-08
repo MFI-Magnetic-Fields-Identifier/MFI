@@ -1,229 +1,233 @@
+"""Pipeline de identificação em duas etapas: presença → tipo.
+
+Fluxo:
+1. MotorPresenceClassifier decide se há motor, não motor ou incerteza.
+2. Se presença == "motor" ou "uncertain": MotorObjectDetector localiza caixas.
+3. Para cada caixa detectada: MotorClassifier classifica o recorte.
+4. A resposta unifica presença, caixas e candidatos de tipo.
+"""
+
 from __future__ import annotations
 
 from io import BytesIO
 from logging import getLogger
-from os import getenv
-from pathlib import Path
-from threading import RLock
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from PIL import ImageOps
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import ClientDisconnect
 
-from .data.motor_classifier import ModelUnavailableError, MotorClassifier
-from .data.object_detector import MotorObjectDetector, ObjectDetectorUnavailableError
+from .data.motor_classifier import ModelUnavailableError
 from .data.photo_files import PhotoSizeError, open_photo
-from .data.presence_classifier import (
-    MotorPresenceClassifier,
-    PresenceClassifierUnavailableError,
-)
 
-router = APIRouter(tags=["identification-pipeline"])
+if TYPE_CHECKING:
+    from PIL import Image
+
+    from .data.motor_classifier import MotorClassifier
+    from .data.object_detector import MotorObjectDetector
+    from .data.presence_classifier import MotorPresenceClassifier
+
 logger = getLogger(__name__)
+
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 IMAGE_MEDIA_TYPES = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 
-PipelineStatus = Literal[
-    "motor", "non_motor", "uncertain", "motor_not_located", "identified", "needs_confirmation",
-]
+# Margem de recorte aplicada em volta da caixa detectada antes de classificar o tipo.
+# O valor é relativo ao tamanho da caixa (não da imagem).
+_CROP_PADDING = 0.0375
+
+PresenceLabel = Literal["motor", "non_motor", "uncertain"]
+PipelineStatus = Literal["identified", "needs_confirmation", "non_motor", "motor_not_located", "unavailable"]
 
 
-class BoundingBoxResponse(BaseModel):
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    width: float = Field(gt=0, le=1)
-    height: float = Field(gt=0, le=1)
+class BoundingBox(BaseModel):
+    x: float
+    y: float
+    width: float
+    height: float
 
 
-class CandidateResponse(BaseModel):
+class TypeCandidate(BaseModel):
     model_id: str
-    score: float = Field(ge=0, le=1)
+    score: float
 
 
-class DetectionResponse(BaseModel):
+class DetectionResult(BaseModel):
     label: str
-    detector_confidence: float = Field(ge=0, le=1)
-    bounding_box: BoundingBoxResponse
-    candidates: list[CandidateResponse]
-    classification_status: Literal["accepted", "needs_confirmation", "unknown"]
+    confidence: float
+    bounding_box: BoundingBox
+    candidates: list[TypeCandidate]
+    type_status: str
 
 
-class IdentificationResponse(BaseModel):
-    presence: Literal["motor", "non_motor", "uncertain"]
-    presence_confidence: float = Field(ge=0, le=1)
+class PipelineResponse(BaseModel):
+    presence: PresenceLabel
+    presence_confidence: float
     pipeline_status: PipelineStatus
-    detections: list[DetectionResponse]
+    detections: list[DetectionResult]
     message: str | None = None
 
 
-class PipelineHealthResponse(BaseModel):
-    status: Literal["ok", "unavailable"]
-    presence_checkpoint_configured: bool
-    type_checkpoint_available: bool
-    detector_configured: bool
-    detector_package_installed: bool
+def _crop_with_padding(photo: "Image.Image", detection: "object") -> "Image.Image":
+    """Recorta a região da detecção com margem, em coordenadas normalizadas."""
+    w, h = photo.size
+    pad_x = detection.width * _CROP_PADDING  # type: ignore[attr-defined]
+    pad_y = detection.height * _CROP_PADDING  # type: ignore[attr-defined]
+    left = max(0.0, detection.x - pad_x)  # type: ignore[attr-defined]
+    top = max(0.0, detection.y - pad_y)  # type: ignore[attr-defined]
+    right = min(1.0, detection.x + detection.width + pad_x)  # type: ignore[attr-defined]
+    bottom = min(1.0, detection.y + detection.height + pad_y)  # type: ignore[attr-defined]
+    px_left = round(left * w)
+    px_top = round(top * h)
+    px_right = round(right * w)
+    px_bottom = round(bottom * h)
+    if px_right <= px_left or px_bottom <= px_top:
+        return photo
+    return photo.crop((px_left, px_top, px_right, px_bottom))
 
 
-def _type_checkpoint() -> Path | None:
-    configured = getenv("MFI_CHECKPOINT")
-    if configured:
-        path = Path(configured)
-        return path if path.is_file() else None
-    relative = Path("models") / "web-motor-types-v2" / "best.pt"
-    candidates = (Path.cwd() / relative, Path(__file__).resolve().parents[2] / relative)
-    return next((path for path in candidates if path.is_file()), None)
+def _run_pipeline(
+    photo: "Image.Image",
+    presence_classifier: "MotorPresenceClassifier",
+    detector: "MotorObjectDetector",
+    type_classifier: "MotorClassifier",
+) -> PipelineResponse:
+    """Executa o pipeline completo de identificação numa imagem já aberta.
 
-
-def _load_components(request: Request):
-    state = request.app.state
-    lock = getattr(state, "mfi_pipeline_lock", None)
-    if lock is None:
-        lock = RLock()
-        state.mfi_pipeline_lock = lock
-    with lock:
-        cached = getattr(state, "mfi_pipeline_components", None)
-        if cached is not None:
-            return cached
-
-        presence_path = getenv("MFI_PRESENCE_CHECKPOINT")
-        if not presence_path:
-            raise HTTPException(
-                503,
-                "Classificador de presença não configurado. Defina MFI_PRESENCE_CHECKPOINT para o checkpoint treinado.",
-            )
-        motor_types = getattr(state, "classifier", None)
-        type_path = _type_checkpoint()
-        if motor_types is None and type_path is None:
-            raise HTTPException(
-                503,
-                "Checkpoint de tipos indisponível. Defina MFI_CHECKPOINT ou inclua o modelo web-motor-types-v2.",
-            )
-        if getattr(motor_types, "is_demo", False):
-            raise HTTPException(503, "O pipeline não aceita checkpoint de demonstração sintética para tipos de motores.")
-        detector_path = getenv("MFI_YOLO_WORLD_MODEL", "yolov8s-worldv2.pt")
-        prompts_value = getenv(
-            "MFI_YOLO_PROMPTS",
-            "industrial electric motor,electric induction motor,DC electric motor,stepper motor,electric motor with metal housing",
-        )
-        prompts = tuple(value.strip() for value in prompts_value.split(",") if value.strip())
-        try:
-            presence = MotorPresenceClassifier(
-                presence_path,
-                motor_threshold=float(getenv("MFI_PRESENCE_THRESHOLD", "0.75")),
-                non_motor_threshold=float(getenv("MFI_NON_MOTOR_THRESHOLD", "0.90")),
-            )
-            detector = MotorObjectDetector(
-                detector_path,
-                prompts=prompts,
-                confidence=float(getenv("MFI_YOLO_CONFIDENCE", "0.25")),
-                image_size=int(getenv("MFI_YOLO_IMAGE_SIZE", "640")),
-                iou_threshold=float(getenv("MFI_YOLO_IOU", "0.60")),
-            )
-            if motor_types is None:
-                motor_types = MotorClassifier(type_path)
-            if getattr(motor_types, "is_demo", False):
-                raise ValueError("O pipeline não aceita checkpoint de demonstração sintética para tipos de motores.")
-        except (PresenceClassifierUnavailableError, ObjectDetectorUnavailableError,
-                ModelUnavailableError, ValueError) as error:
-            logger.exception("Não foi possível inicializar o pipeline de identificação")
-            raise HTTPException(503, f"Pipeline de identificação indisponível: {error}") from error
-        cached = (presence, detector, motor_types)
-        state.mfi_pipeline_components = cached
-        return cached
-
-
-def _run_pipeline(photo, presence_classifier, detector, type_classifier) -> IdentificationResponse:
+    Separada da camada HTTP para ser testável de forma síncrona.
+    """
     presence = presence_classifier.predict_photo(photo)
+
     if presence.label == "non_motor":
-        return IdentificationResponse(
+        return PipelineResponse(
             presence="non_motor",
             presence_confidence=presence.confidence,
             pipeline_status="non_motor",
             detections=[],
-            message="A imagem não foi reconhecida como um motor elétrico. Nenhum tipo de motor foi atribuído.",
+            message="Nenhum motor elétrico identificado na imagem.",
         )
-    # A classe não motor confirmada encerra o fluxo. Na zona incerta, o YOLO
-    # funciona como uma segunda evidência independente: pode localizar um motor,
-    # mas a presença continua marcada como incerta e exige confirmação humana.
-    located = detector.detect(photo)
-    if not located:
-        uncertain = presence.label == "uncertain"
-        return IdentificationResponse(
-            presence="uncertain" if uncertain else "motor",
+
+    # Para "motor" ou "uncertain" tenta localizar com o detector.
+    detections_raw = detector.detect(photo)
+
+    if not detections_raw:
+        if presence.label == "motor":
+            # O classificador de presença reconheceu o motor mas o detector não localizou.
+            return PipelineResponse(
+                presence="motor",
+                presence_confidence=presence.confidence,
+                pipeline_status="motor_not_located",
+                detections=[],
+                message="Motor reconhecido mas não foi possível localizá-lo na imagem.",
+            )
+        # uncertain + sem detecção
+        return PipelineResponse(
+            presence="uncertain",
             presence_confidence=presence.confidence,
-            pipeline_status="uncertain" if uncertain else "motor_not_located",
+            pipeline_status="needs_confirmation",
             detections=[],
-            message=(
-                "A presença do motor continua incerta e o detector não encontrou uma região confiável. "
-                "Tente outra foto com melhor enquadramento."
-                if uncertain else
-                "A imagem parece conter um motor, mas o detector não conseguiu localizar uma região confiável. Nenhuma simulação foi posicionada."
-            ),
+            message="Confirme visualmente se há um motor na imagem.",
         )
 
-    detections: list[DetectionResponse] = []
-    width, height = photo.size
-    for item in located:
-        left = max(0, int(item.x * width))
-        top = max(0, int(item.y * height))
-        right = min(width, int((item.x + item.width) * width + 0.999))
-        bottom = min(height, int((item.y + item.height) * height + 0.999))
-        # O pequeno contexto ao redor da caixa ajuda o classificador sem perder a localização.
-        margin_x = max(1, int((right - left) * 0.04))
-        margin_y = max(1, int((bottom - top) * 0.04))
-        crop = photo.crop((
-            max(0, left - margin_x),
-            max(0, top - margin_y),
-            min(width, right + margin_x),
-            min(height, bottom + margin_y),
-        ))
-        prediction = type_classifier.predict_photo(crop, top_k=3)
-        detections.append(DetectionResponse(
-            label=item.label,
-            detector_confidence=item.confidence,
-            bounding_box=BoundingBoxResponse(
-                x=item.x, y=item.y, width=item.width, height=item.height,
-            ),
-            candidates=[CandidateResponse(**candidate) for candidate in prediction["candidates"]],
-            classification_status=prediction["status"],
+    detection_results: list[DetectionResult] = []
+    for det in detections_raw:
+        crop = _crop_with_padding(photo, det)
+        type_prediction = type_classifier.predict_photo(crop, top_k=3)
+        detection_results.append(DetectionResult(
+            label=det.label,
+            confidence=det.confidence,
+            bounding_box=BoundingBox(x=det.x, y=det.y, width=det.width, height=det.height),
+            candidates=[TypeCandidate(model_id=c["model_id"], score=c["score"]) for c in type_prediction["candidates"]],
+            type_status=type_prediction["status"],
         ))
 
-    any_accepted = any(item.classification_status == "accepted" for item in detections)
     if presence.label == "uncertain":
-        pipeline_status = "needs_confirmation"
-        message = (
-            "YOLO localizou uma região candidata, mas a verificação de presença não foi conclusiva. "
-            "Confirme visualmente que a região contém um motor antes de considerar o tipo sugerido."
+        return PipelineResponse(
+            presence="uncertain",
+            presence_confidence=presence.confidence,
+            pipeline_status="needs_confirmation",
+            detections=detection_results,
+            message="Confirme visualmente se o objeto detectado é um motor.",
         )
-    elif any_accepted:
-        pipeline_status = "identified"
-        message = (
-            "Motor localizado e tipo classificado. As linhas eletromagnéticas exibidas são uma "
-            "simulação analítica/conceitual, não uma medição da câmera."
-        )
-    else:
-        pipeline_status = "needs_confirmation"
-        message = "Motor localizado. Confira o tipo sugerido antes de usar os dados técnicos."
-    return IdentificationResponse(
-        presence="uncertain" if presence.label == "uncertain" else "motor",
+
+    return PipelineResponse(
+        presence="motor",
         presence_confidence=presence.confidence,
-        pipeline_status=pipeline_status,
-        detections=detections,
-        message=message,
+        pipeline_status="identified",
+        detections=detection_results,
     )
 
 
-async def _read_image_request(request: Request) -> tuple[BytesIO, str]:
+# ---------------------------------------------------------------------------
+# Router FastAPI
+# ---------------------------------------------------------------------------
+
+router = APIRouter()
+
+
+def _load_components(request: Request) -> "tuple[MotorPresenceClassifier, MotorObjectDetector, MotorClassifier]":
+    presence = request.app.state.presence_classifier
+    detector = request.app.state.detector
+    classifier = request.app.state.classifier
+    if presence is None or classifier is None:
+        raise HTTPException(503, "Pipeline de identificação indisponível.")
+    if detector is None:
+        raise HTTPException(503, "Detector de localização indisponível.")
+    return presence, detector, classifier
+
+
+def _do_pipeline(
+    file: "BytesIO",
+    expected_format: str,
+    presence: "MotorPresenceClassifier",
+    detector: "MotorObjectDetector",
+    classifier: "MotorClassifier",
+) -> PipelineResponse:
+    try:
+        with open_photo(file, max_pixels=MAX_IMAGE_PIXELS) as photo:
+            if photo.format != expected_format:
+                raise HTTPException(415, "O conteúdo da foto difere do Content-Type.")
+            return _run_pipeline(photo, presence, detector, classifier)
+    except PhotoSizeError as error:
+        raise HTTPException(413, "A foto excede o limite de 24 megapixels.") from error
+    except (OSError, ValueError) as error:
+        raise HTTPException(400, "Fotografia inválida.") from error
+    except ModelUnavailableError as error:
+        logger.warning("Falha no pipeline: %s", error)
+        raise HTTPException(503, "Pipeline indisponível.") from error
+
+
+@router.post(
+    "/identify",
+    response_model=PipelineResponse,
+    description=(
+        "Envia uma foto e executa o pipeline completo: "
+        "presença → localização → classificação de tipo. "
+        "Limites de 8 MiB e 24 megapixels."
+    ),
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                media_type: {"schema": {"type": "string", "format": "binary"}}
+                for media_type in IMAGE_MEDIA_TYPES
+            },
+        }
+    },
+)
+async def identify(request: Request) -> PipelineResponse:
+    from starlette.requests import ClientDisconnect
+
+    presence, detector, classifier = _load_components(request)
     media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-    expected = IMAGE_MEDIA_TYPES.get(media_type)
-    if expected is None:
+    expected_format = IMAGE_MEDIA_TYPES.get(media_type)
+    if expected_format is None:
         raise HTTPException(415, "Use image/jpeg, image/png ou image/webp.")
+
+    file = BytesIO()
     content_length = request.headers.get("content-length")
-    if content_length:
+    if content_length is not None:
         try:
             length = int(content_length)
         except ValueError as error:
@@ -232,62 +236,17 @@ async def _read_image_request(request: Request) -> tuple[BytesIO, str]:
             raise HTTPException(400, "Content-Length inválido.")
         if length > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "A foto excede o limite de 8 MiB.")
-    data = BytesIO()
     try:
         async for chunk in request.stream():
-            if data.tell() + len(chunk) > MAX_UPLOAD_BYTES:
+            if file.tell() + len(chunk) > MAX_UPLOAD_BYTES:
                 raise HTTPException(413, "A foto excede o limite de 8 MiB.")
-            data.write(chunk)
+            file.write(chunk)
     except ClientDisconnect as error:
         raise HTTPException(400, "Envio interrompido.") from error
-    if not data.tell():
+    if not file.tell():
         raise HTTPException(400, "O corpo deve conter uma fotografia.")
-    data.seek(0)
-    return data, expected
+    file.seek(0)
 
-
-@router.get("/pipeline/health", response_model=PipelineHealthResponse)
-def pipeline_health(request: Request) -> PipelineHealthResponse:
-    try:
-        from importlib.util import find_spec
-
-        detector_installed = find_spec("ultralytics") is not None
-    except (ImportError, ValueError):
-        detector_installed = False
-    presence_configured = bool(getenv("MFI_PRESENCE_CHECKPOINT"))
-    type_model = getattr(request.app.state, "classifier", None)
-    type_available = (_type_checkpoint() is not None or type_model is not None) and not getattr(type_model, "is_demo", False)
-    try:
-        _load_components(request)
-        detector_loaded = True
-    except HTTPException:
-        detector_loaded = False
-    return PipelineHealthResponse(
-        status="ok" if presence_configured and type_available and detector_installed and detector_loaded else "unavailable",
-        presence_checkpoint_configured=presence_configured,
-        type_checkpoint_available=type_available,
-        detector_configured=detector_loaded,
-        detector_package_installed=detector_installed,
+    return await run_in_threadpool(
+        _do_pipeline, file, expected_format, presence, detector, classifier
     )
-
-@router.post("/identify", response_model=IdentificationResponse)
-async def identify(request: Request) -> IdentificationResponse:
-    presence, detector, motor_types = _load_components(request)
-    file, expected_format = await _read_image_request(request)
-    try:
-        with open_photo(file, max_pixels=MAX_IMAGE_PIXELS) as photo:
-            if photo.format != expected_format:
-                raise HTTPException(415, "O conteúdo da foto difere do Content-Type.")
-            oriented_photo = ImageOps.exif_transpose(photo).convert("RGB")
-            return await run_in_threadpool(_run_pipeline, oriented_photo, presence, detector, motor_types)
-    except HTTPException:
-        raise
-    except PhotoSizeError as error:
-        raise HTTPException(413, "A foto excede o limite de 24 megapixels.") from error
-    except (OSError, ValueError) as error:
-        raise HTTPException(400, "Fotografia inválida.") from error
-    except (ObjectDetectorUnavailableError, ModelUnavailableError) as error:
-        logger.exception("Falha durante o pipeline de identificação")
-        raise HTTPException(503, "Falha em um dos modelos de identificação.") from error
-    finally:
-        file.close()
