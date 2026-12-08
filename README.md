@@ -1,32 +1,15 @@
-# WEG Motor AR
+# MFI — Magnetic Fields Identifier
 
-MVP em Unity para inspecionar motores de indução, visualizar o campo analítico e acompanhar telemetria. Inclui laboratório 3D, modo AR e monitoramento somente para leitura. O campo é simulado em unidades relativas. A câmera fornece imagem e rastreamento espacial.
+O MFI é uma aplicação web para identificar motores elétricos por fotografia, consultar suas características técnicas e explorar seus campos eletromagnéticos no navegador. O foco inicial é desktop.
 
-## Comece pelo Laboratório Virtual
+O simulador pode ser usado por seleção manual de um perfil, inclusive quando a identificação por foto estiver indisponível. Quando o usuário envia uma foto, o classificador sugere modelos e sinaliza casos que exigem confirmação antes de associar dados técnicos à imagem.
 
-Nesta cópia do projeto, o executável Windows x64 está em `Builds/Windows/WEG-Motor-AR.exe`. Mantenha os arquivos da pasta `Builds/Windows` juntos. Para editar ou executar a partir do código-fonte, use o Unity.
+## Estado do projeto
 
-1. Instale **Unity 6.6.8f1** pelo Unity Hub e adicione esta pasta como projeto.
-2. Aguarde o Package Manager concluir a primeira importação.
-3. Abra `Assets/Scenes/Laboratorio.unity` e pressione **Play**.
-4. Em **Motores**, selecione **Indução monofásica**. Abra **Camadas** e ative **Onda direta** e **Onda reversa**.
-5. Em **Peças**, selecione **Radial**. Use **Simulação** para alterar frequência, polos e circuito auxiliar, pausar ou avançar 1 ms físico.
-6. Em **Monitoramento**, acompanhe amostras identificadas como simuladas e o histórico das grandezas.
+- **Visão computacional e API.** O módulo em `ComputerVisionPython/` reúne cadastro de motores, importação e revisão das fotos, exportação do dataset, treinamento, avaliação e inferência. A API FastAPI expõe saúde, classes do checkpoint, previsão, listagem do catálogo e consulta de motor por ID. As verificações de reconhecimento até aqui usaram dados sintéticos. [Guia do módulo](ComputerVisionPython/README.md)
+- **Frontend e simulação.** A tela em `apps/web/` permite selecionar perfis JSON de demonstração ou enviar uma foto para visualizar os candidatos da API. O simulador está planejado, com foco inicial em uma representação 2D de motores de indução monofásicos e trifásicos. [Guia do frontend](apps/web/README.md)
+- **Histórico.** A integração anterior com Unity está registrada no Git. A interface ativa do projeto seguirá a arquitetura web.
 
-O mouse ou um dedo gira o modelo. A roda e os botões **+** e **−** ajustam o zoom. Um toque seleciona a peça. A biblioteca contém dois perfis de demonstração e um perfil W22 Premium de 11 kW com dados de uma placa publicada pela WEG. A geometria dos três perfis é procedural. [Manual oficial da WEG, seção 2.3](https://static.weg.net/medias/downloadcenter/ha6/h39/WEG-WMO-safe-area-50033244-manual-pt-en-es.pdf)
+## Desenvolvimento
 
-## Realidade aumentada
-
-- No Editor, abra `Assets/Scenes/RealidadeAumentada.unity` ou use a aba **Realidade aumentada** no Laboratório. O projeto inclui uma bancada com marcador para XR Simulation.
-- No Android, use Play Services para RA em um aparelho da lista de compatibilidade. Se o provedor ou a permissão de câmera estiver indisponível, o aplicativo abre o Laboratório Virtual.
-- Ative **Usar imagens cadastradas** para testar um marcador ou desative essa opção para posicionar por toque. Os PNGs em `Assets/Markers` têm largura de referência de 14 cm. Use **Alinhamento** para corrigir os eixos, a escala e a rotação. A calibração é local e vinculada ao perfil. [Dispositivos ARCore](https://developers.google.com/ar/devices) · [Configuração AR opcional](https://developers.google.com/ar/develop/unity-arf/enable-arcore)
-
-Mantenha distância segura de máquinas energizadas ou partes móveis. Para treinamento, use o Laboratório ou posicione o marcador numa bancada. O aplicativo complementa a formação e a inspeção visual. Siga os procedimentos de segurança da instalação.
-
-## Documentação
-
-- [Instalação, hardware, testes e APK](Docs/Hardware/Instalacao.md)
-- [Arquitetura e catálogo](Docs/Architecture/Arquitetura.md)
-- [Modelo analítico e equações](Docs/Physics/Modelo.md)
-- [REST, MQTT e gateways](Docs/Integrations/Telemetria.md)
-- [Limitações científicas e validação](Docs/Validation/Validacao.md)
+O trabalho continua em microetapas. O roadmap registra o que já foi entregue, os marcos da arquitetura web e os critérios de validação. [Roadmap](docs/ROADMAP.md)

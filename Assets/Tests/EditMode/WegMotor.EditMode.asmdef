@@ -1,6 +1,0 @@
-{
-  "name": "WegMotor.EditMode",
-  "references": ["WegMotor.Domain", "WegMotor.Runtime"],
-  "includePlatforms": ["Editor"],
-  "optionalUnityReferences": ["TestAssemblies"]
-}

@@ -1,0 +1,28 @@
+{
+  "dataset": "MFI Motor Presence Dataset",
+  "total_samples": 118,
+  "counts": {
+    "test/motor": 23,
+    "test/non_motor": 10,
+    "train/motor": 44,
+    "train/non_motor": 22,
+    "val/motor": 11,
+    "val/non_motor": 8
+  },
+  "motor_full_photos": 78,
+  "non_motor_context_crops": 40,
+  "negative_independent_object_photos": 0,
+  "positive_split_counts": {
+    "test": 23,
+    "val": 11,
+    "train": 44
+  },
+  "negative_split_counts": {
+    "test": 10,
+    "val": 8,
+    "train": 22
+  },
+  "input_archive": "RV-20261208T121115Z-1-001.zip",
+  "input_images": 78,
+  "resize": "positive images max edge 1280px; negative crops 512x512px"
+}
